@@ -14,30 +14,55 @@ cask "passgate" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :ventura"
   depends_on arch: :arm64
+  depends_on macos: :ventura
 
   app "Passgate.app"
 
   # pgate goes to /usr/local/bin owned by root, NOT to Homebrew's bin: that
   # directory is writable by the user, so an agent could swap in a fake pgate
-  # that your scripts would then call. This step asks for your password.
-  postflight do
-    system_command "/bin/mkdir", args: ["-p", "/usr/local/bin"], sudo: true
-    system_command "/usr/bin/install",
-                   args: ["-m", "0755", "-o", "root", "-g", "wheel", "#{staged_path}/pgate", "/usr/local/bin/pgate"],
-                   sudo: true
+  # that your scripts would then call. The script refuses a /usr/local/bin
+  # that is not root-owned all the way up, copies pgate to a root-owned temp
+  # file, and checks its Developer ID signature there before moving it into
+  # place (the staged copy is user-writable). Runs as root: asks for your password.
+  postflight_steps do
+    run "/bin/sh",
+        args: ["-c", <<~'SH', "passgate-install", "{{staged_path}}/pgate"],
+          set -eu
+          dir=/usr/local/bin
+          /bin/mkdir -p "$dir"
+          d="$dir"
+          while [ "$d" != "/" ]; do
+            if [ -n "$(/usr/bin/find "$d" -maxdepth 0 \( ! -user root -o -perm +022 \))" ]; then
+              echo "passgate: $d is not root-owned or is group/world-writable; refusing to install pgate" >&2
+              exit 1
+            fi
+            d=$(/usr/bin/dirname "$d")
+          done
+          tmp=$(/usr/bin/mktemp "$dir/.pgate.XXXXXX")
+          /usr/bin/install -m 0755 -o root -g wheel "$1" "$tmp"
+          req='anchor apple generic and certificate leaf[subject.OU] = "SKY83A8GKX" and identifier "nl.applab.passgate.cli"'
+          if ! /usr/bin/codesign --verify --strict --test-requirement="=$req" "$tmp"; then
+            /bin/rm -f "$tmp"
+            echo "passgate: pgate is not signed by Passgate's Developer ID; refusing to install it" >&2
+            exit 1
+          fi
+          /bin/mv -f "$tmp" "$dir/pgate"
+        SH
+        sudo: true
     # The background agent is registered by the app itself (SMAppService),
     # so macOS attributes it to Passgate in Login Items & Extensions.
-    system_command "#{appdir}/Passgate.app/Contents/MacOS/pgated",
-                   args: ["--register"],
-                   must_succeed: false
+    run "Passgate.app/Contents/MacOS/pgated",
+        base:         :appdir,
+        args:         ["--register"],
+        must_succeed: false
   end
 
-  uninstall_preflight do
-    system_command "#{appdir}/Passgate.app/Contents/MacOS/pgated",
-                   args: ["--unregister"],
-                   must_succeed: false
+  uninstall_preflight_steps do
+    run "Passgate.app/Contents/MacOS/pgated",
+        base:         :appdir,
+        args:         ["--unregister"],
+        must_succeed: false
   end
 
   uninstall delete: "/usr/local/bin/pgate"
@@ -45,10 +70,13 @@ cask "passgate" do
   zap trash: "~/Library/Application Support/Passgate"
 
   caveats <<~EOS
-    pgate is installed to /usr/local/bin (owned by root), so make sure that
+    pgate is installed to /usr/local/bin (owned by root): make sure that
     directory is on your PATH.
 
-    Run `pgate status`, then `pgate login`. Trust the Touch ID dialog, not the
-    terminal. Passgate is unofficial and not affiliated with Proton AG.
+    Run `pgate status`, then `pgate login`. If the daemon is not reachable,
+    run: /Applications/Passgate.app/Contents/MacOS/pgated --register
+
+    Trust the Touch ID dialog, not the terminal.
+    Passgate is unofficial and not affiliated with Proton AG.
   EOS
 end
