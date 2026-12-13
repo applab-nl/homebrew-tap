@@ -16,4 +16,11 @@ The cask installs `Passgate.app` into `/Applications` and registers its backgrou
 
 Requirements: macOS 13 or later, Apple silicon, Touch ID.
 
-Uninstall with `brew uninstall --cask passgate`. Add `--zap` to also delete Passgate's local data in `~/Library/Application Support/Passgate`. Your Proton Pass data itself is not touched.
+To uninstall, log out first: logging out revokes the session and deletes the Secure Enclave key, and it needs the installed daemon. Then remove the cask:
+
+```sh
+pgate logout
+brew uninstall --cask --zap passgate   # --zap also deletes ~/Library/Application Support/Passgate
+```
+
+Plain `brew uninstall` (and `brew upgrade`) keeps you logged in. Your Proton Pass data itself is never touched.
